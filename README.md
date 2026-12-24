@@ -9,9 +9,10 @@ Live: https://harborapps.github.io/Weather-Ball/
 ## How it guesses
 
 - Looks at the last 25 years for your date, plus the 5 days either side (about 275 days)
-- Days closer to your date count more, and so do recent years (a year's weight halves every 12 years)
-- Wet day: 0.05 in or more of precipitation. Rain: 0.05 in or more. Snow: 0.2 in or more. Windy: gusts over 40 mph
-- If at least half of the days were wet, it guesses rain or snow, whichever was more common. Otherwise it guesses the most common sky
+- Each shake pulls one of those real days, so weather that happens more often comes up more often. A day isn't repeated until you reload or change the date or zip
+- Days closer to your date are likelier, and so are recent years (a year's weight halves every 12 years)
+- The text under the ball gives the best overall guess and the odds
+- Rain: 0.05 in or more. Snow: 0.2 in or more. Windy: gusts over 40 mph
 
 ## Data
 

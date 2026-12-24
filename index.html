@@ -137,20 +137,26 @@ function yearList(target){
 async function history25(zip,p,target,alive,tick){
   const list=yearList(target),key='hist:'+zip+':'+iso(list[YEARS-1].t);
   const hit=store.get(key);if(hit)return hit;
-  const out=[];let next=0,done=0;
-  await Promise.all(Array.from({length:5},async()=>{
-    while(next<list.length&&alive()){
-      const {y,t}=list[next++];
-      try{
-        const j=await getJSON(`https://archive-api.open-meteo.com/v1/archive?latitude=${p.lat}&longitude=${p.lon}&start_date=${iso(t-SPAN*DAY)}&end_date=${iso(t+SPAN*DAY)}&daily=${VARS}&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=auto&models=era5_seamless`),D=j.daily;
-        D.time.forEach((day,i)=>{
-          const r=VARS.split(',').map(v=>D[v][i]);
-          if(r.every(v=>v!=null))out.push([y,Math.round((Date.parse(day)-t)/DAY),...r]);
-        });
-      }catch(e){console.warn('Year skipped',y,e)}
-      if(alive())tick(++done);
-    }
-  }));
+  const out=[];let done=0;
+  const pass=async(todo,workers)=>{
+    const failed=[];let next=0;
+    await Promise.all(Array.from({length:workers},async()=>{
+      while(next<todo.length&&alive()){
+        const item=todo[next++],{y,t}=item;
+        try{
+          const j=await getJSON(`https://archive-api.open-meteo.com/v1/archive?latitude=${p.lat}&longitude=${p.lon}&start_date=${iso(t-SPAN*DAY)}&end_date=${iso(t+SPAN*DAY)}&daily=${VARS}&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=auto&models=era5_seamless`),D=j.daily;
+          D.time.forEach((day,i)=>{
+            const r=VARS.split(',').map(v=>D[v][i]);
+            if(r.every(v=>v!=null))out.push([y,Math.round((Date.parse(day)-t)/DAY),...r]);
+          });
+          if(alive())tick(++done);
+        }catch(e){console.warn('Year failed',y,e);failed.push(item)}
+      }
+    }));
+    return failed;
+  };
+  let left=await pass(list,3);
+  if(left.length&&left.length<YEARS&&alive()){await new Promise(s=>setTimeout(s,2500));left=await pass(left,1)}
   if(!alive())return null;
   const n=new Set(out.map(r=>r[0])).size;
   if(n<20)throw new Oops('Couldn’t load enough weather history. Check your connection, wait a minute and try again.');
@@ -169,17 +175,20 @@ function study(raw){
   for(const r of rows)r.w=Math.exp(-r.off*r.off/18)*.5**((last-r.y)/12);
   const sum=f=>rows.reduce((a,r)=>a+r.w*f(r),0),W=sum(()=>1),share=f=>sum(r=>+!!f(r))/W;
   const pct=(k,q)=>{const s=[...rows].sort((a,b)=>a[k]-b[k]);let c=0;for(const r of s){c+=r.w;if(c>=q*W)return Math.round(r[k])}};
-  const rain=share(isRain),snow=share(isSnow),wet=share(r=>isRain(r)||isSnow(r)||r.wet>=.05);
-  let best,p;
-  if(wet>=.5){best=snow>rain?'snow':'rain';p=wet}
-  else{
-    const s=['sunny','partly','cloudy'].map(k=>[k,share(r=>!(isRain(r)||isSnow(r)||r.wet>=.05)&&dry(r)===k)]).sort((a,b)=>b[1]-a[1]);
-    [best,p]=s[0];
-  }
-  return{rows,exact:rows.filter(r=>r.off===0),years:new Set(rows.map(r=>r.y)).size,rain,snow,wet,wind:share(isWind),best,p,
+  const odds=['sunny','partly','cloudy','rain','snow','mix'].map(k=>[k,share(r=>kind(r)===k)]).sort((a,b)=>b[1]-a[1]);
+  return{rows,odds,exact:rows.filter(r=>r.off===0),rain:share(isRain),snow:share(isSnow),wind:share(isWind),
     hi:Math.round(sum(r=>r.hi)/W),lo:Math.round(sum(r=>r.lo)/W),hi10:pct('hi',.1),hi90:pct('hi',.9)};
 }
+// Each shake pulls one real past day. Closer days and recent years are likelier, so common weather comes up most.
+function draw(s){
+  let pool=s.rows.filter(r=>!r.used);
+  if(!pool.length){s.rows.forEach(r=>r.used=false);pool=s.rows}
+  let x=Math.random()*pool.reduce((a,r)=>a+r.w,0);
+  const day=pool.find(r=>(x-=r.w)<=0)||pool[pool.length-1];
+  day.used=true;return day;
+}
 const ICON={
+ mix:'<path d="M12 4c5 7 8 10 8 14a8 8 0 0 1-16 0c0-4 3-7 8-14z" fill="#2d74a8"/><path d="M28 16v20M19.300 21l17.400 10M36.700 21l-17.400 10" stroke="#2d74a8" stroke-width="2.800" stroke-linecap="round"/>',
  sunny:'<circle cx="20" cy="20" r="9" fill="#f5a800"/><path d="M20 2v5M20 33v5M2 20h5M33 20h5M7 7l4 4M29 29l4 4M33 7l-4 4M11 29l-4 4" stroke="#f5a800" stroke-width="3.4" stroke-linecap="round"/>',
  partly:'<circle cx="26" cy="14" r="9" fill="#f5a800"/><path d="M11 33a8 8 0 0 1 0-15 10 10 0 0 1 18 2 7 7 0 0 1 1 13z" fill="#5d7f98"/>',
  cloudy:'<path d="M10 32a8.500 8.500 0 0 1 0-17 11 11 0 0 1 20 2 7.500 7.500 0 0 1 1 15z" fill="#5d7f98"/>',
@@ -188,22 +197,23 @@ const ICON={
  windy:'<path d="M3 15h22a5 5 0 1 0-5-5M3 22h29a5 5 0 1 1-5 5M3 29h14a4 4 0 1 1-4 4" stroke="#1f7a68" stroke-width="3.200" fill="none" stroke-linecap="round"/>'};
 const icon=k=>`<svg viewBox="0 0 40 40" aria-hidden="true">${ICON[k]}</svg>`;
 const WORD={sunny:'Sunny',partly:'Some sun',cloudy:'Cloudy',rain:'Rain',snow:'Snow',mix:'Rain and snow'};
-const odds=p=>p>=.8?'Count on it':p>=.6?'Likely':p>=.4?'Coin flip':p>=.2?'Doubtful':p>=.05?'Long shot':'No chance';
 const per=p=>p<.01?'under 1%':p>.99?'over 99%':Math.round(p*100)+'%';
 const short=t=>new Date(t).toLocaleDateString('en-US',{timeZone:'UTC',month:'long',day:'numeric'});
+const LOW={sunny:'sunny',partly:'partly sunny',cloudy:'cloudy',rain:'rain',snow:'snow',mix:'rain and snow'};
 function guess(s,q,target){
-  const d=short(target),n=s.exact.length,cnt=f=>s.exact.filter(f).length;
-  const range=`Highs near ${d} mostly run from ${s.hi10}° to ${s.hi90}°.`;
+  const d=short(target),day=draw(s),k=kind(day);
+  const when=short(Date.UTC(day.y,new Date(target).getUTCMonth(),new Date(target).getUTCDate()+day.off))+', '+day.y;
+  const temps=`${Math.round(day.hi)}° / ${Math.round(day.lo)}°`,inch=x=>x.toFixed(x<.095?2:1)+' in';
   if(q==='all'){
-    const line={sunny:'Mostly sunny',partly:'A mix of sun and clouds',cloudy:'Cloudy but dry',rain:'Wet, most likely rain',snow:'Wet, most likely snow'}[s.best];
-    const why=s.best==='rain'||s.best==='snow'
-      ?`It was wet about ${per(s.wet)} of the time around this date: rain ${per(s.rain)}, snow ${per(s.snow)}, sometimes both.`
-      :`That’s the most common sky here around this date, about ${per(s.p)} of the time. It was wet ${per(s.wet)} of the time.`;
-    return{icon:s.best,sky:s.best,big:WORD[s.best],small:`${s.hi}° / ${s.lo}°`,head:`${line}, high near ${s.hi}°, low near ${s.lo}°`,body:[why,range,s.p<.45?'No single kind of weather dominates here, so this is a shaky guess.':'']};
+    const top=s.odds.filter(o=>o[1]>=.01).slice(0,3).map(([a,p])=>`${LOW[a]} ${per(p)}`).join(', ');
+    return{icon:k,sky:k,big:WORD[k],small:temps,head:`${WORD[k]}, high ${Math.round(day.hi)}°, low ${Math.round(day.lo)}°`,
+      body:[`That’s how ${when} went.`,`Best guess from all the years: ${LOW[s.odds[0][0]]}, around ${s.hi}° / ${s.lo}°.`,`Most common near ${d}: ${top}. Highs mostly run ${s.hi10}° to ${s.hi90}°.`]};
   }
-  const o={rain:['rain',s.rain,isRain,'rain','It rained'],snow:['snow',s.snow,isSnow,'snow','It snowed'],wind:['windy',s.wind,isWind,'gusts over 40 mph','Gusts topped 40 mph']}[q],[k,p,f,noun,past]=o;
-  return{icon:k,sky:p>=.4?k:dry({cloud:s.rows.reduce((a,r)=>a+r.cloud,0)/s.rows.length}),big:odds(p),small:per(p),head:`${odds(p)}: ${per(p)} chance of ${noun}`,
-    body:[`${past} on ${d} in ${cnt(f)} of the ${n} years checked.`,`The percentage also counts the ${SPAN} days either side, with recent years weighing more.`]};
+  const [yes,p,noun,amount]={rain:[isRain(day),s.rain,'rain',inch(day.rain)],snow:[isSnow(day),s.snow,'snow',inch(day.snow)],wind:[isWind(day),s.wind,'gusts over 40 mph',Math.round(day.gust)+' mph']}[q];
+  const own=q==='wind'?'windy':q;
+  return{icon:yes?own:k,sky:yes?own:k,big:yes?'Yes':'No',small:yes?amount:WORD[k],head:yes?`Yes, like ${when}`:`No, like ${when}`,
+    body:[yes?`That day had ${q==='wind'?'gusts of '+amount:amount+' of '+noun}.`:`That day was ${LOW[k]}, with a high of ${Math.round(day.hi)}°.`.replace('was rain','had rain').replace('was snow','had snow'),
+      `Overall odds of ${noun} near ${d}: ${per(p)}.`]};
 }
 
 /* ---------- state ---------- */
